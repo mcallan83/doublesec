@@ -8,7 +8,11 @@
     "type": "git",
     "url": "https://github.com/mcallan83/doublesec.git"
   },
+  "bin": {
+    "doublesec": "./bin/doublesec.mjs"
+  },
   "files": [
+    "bin",
     "dist",
     "README.md"
   ],

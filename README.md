@@ -1,12 +1,12 @@
 # DoubleSec
 
-DoubleSec encrypts data with a passphrase and verifies its integrity when decrypting. A wrong passphrase or modified ciphertext causes decryption to fail.
+DoubleSec is a simple, double-paranoid encryption library. It derives keys with scrypt, encrypts in two layers (XSalsa20 followed by AES-CTR), and authenticates the header, salt, and encrypted body with two tags.
 
-It is an independent TypeScript implementation of [Keybase TripleSec v4](https://keybase.io/triplesec), with an asynchronous API for browser and Node.js applications. Built with modern cryptographic libraries, including Noble, it implements the format directly rather than wrapping or depending on TripleSec's original source code.
+It is an independent TypeScript implementation of [Keybase TripleSec v4](https://keybase.io/triplesec), with an asynchronous API for browser and Node.js applications. The library uses native Web Crypto for AES-CTR and HMAC-SHA-512 when supported, and falls back to Noble implementations when those operations are unavailable or blocked. Scrypt, XSalsa20, and HMAC-SHA3-512 use Noble. It does not depend on TripleSec's original source code.
 
-TripleSec v4 derives keys with scrypt, encrypts in two layers (XSalsa20 followed by AES-CTR), and authenticates the ciphertext with two tags.
+In addition, the `doublesec` CLI provides a file-based interface for encrypting and decrypting files from a terminal.
 
-The name DoubleSec highlights that v4 only uses two encryption layers, not three.
+This library is named DoubleSec because the TripleSec v4 format uses only two encryption layers.
 
 ## Build
 
@@ -122,13 +122,36 @@ const message = bytesToString(decryptedBytes);
 
 The conversion helpers are synchronous. `base64ToBytes` throws on malformed Base64, and `bytesToString` throws on invalid UTF-8.
 
+## Command Line Usage
+
+The `doublesec` CLI provides a file-based interface for encrypting and decrypting documents from a terminal. It uses the same passphrase-based format and encryption library as the Node.js and browser APIs.
+
+Run the CLI without a separate installation using `npx`:
+
+```sh
+npx doublesec encrypt report.pdf -o report.pdf.enc
+npx doublesec decrypt report.pdf.enc -o report-restored.pdf
+```
+
+In a terminal, the commands prompt for a passphrase, which must be confirmed. To supply the passphrase from a file or another command, redirect or pipe it into stdin. For redirected or piped input, the CLI removes one trailing LF or CRLF, preserves all other bytes, and rejects an empty passphrase.
+
+```sh
+npx doublesec encrypt report.pdf -o report.pdf.enc < passphrase.txt
+op read 'op://Private/Doublesec/password' | npx doublesec decrypt report.pdf.enc -o report-restored.pdf
+```
+
+The input file is never changed, and the output path must be new. The CLI streams files in 1 MiB chunks and uses about 32 MiB for scrypt key
+derivation. Decryption uses a private temporary file in the output directory to stage the ciphertext, then decrypts it in place after both authentication tags pass. It publishes the output only after decryption completes.
+
+Run `npx doublesec --help` for command syntax.
+
 ## Browser and Security Notes
 
 The library uses native Web Crypto for AES-CTR and HMAC-SHA-512 when supported, and falls back to Noble implementations when those operations are unavailable or blocked. Scrypt, XSalsa20, and HMAC-SHA3-512 use Noble. Encryption requires `crypto.getRandomValues`; supported modern browsers and Node.js versions provide it.
 
 TripleSec v4 uses a fixed scrypt cost for compatibility. Key derivation requires roughly 32 MiB of memory per concurrent operation, so avoid starting many encryptions or decryptions at once. Keep passphrases secret and available for future decryption. Encryption does not conceal the plaintext length.
 
-The classic bundle can be loaded with a regular `<script>` tag; the standalone demo is a self-contained HTML file you can open from disk. Neither requires ES module loading or makes network requests. For sensitive inputs, use a trusted local copy or HTTPS: a page delivered over plain HTTP can be altered before the encryption code runs.
+The classic bundle can be loaded with a regular `<script>` tag; the standalone demo is a self-contained HTML file you can open from disk. Neither requires ES module loading or makes network requests. For sensitive inputs, use a trusted local copy or HTTPS: a page delivered over plain HTTP can be altered before the encryption code runs. Always use a strong password!
 
 ## Compatibility
 

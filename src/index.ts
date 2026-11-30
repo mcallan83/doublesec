@@ -1,9 +1,25 @@
 import { ctr } from '@noble/ciphers/aes.js';
 import { hmac } from '@noble/hashes/hmac.js';
-import { scryptAsync } from '@noble/hashes/scrypt.js';
 import { sha3_512 } from '@noble/hashes/sha3.js';
 import { sha512 } from '@noble/hashes/sha2.js';
 import { xsalsa20 } from '@noble/ciphers/salsa.js';
+import {
+  AES_IV_BYTES,
+  AES_KEY_OFFSET,
+  BODY_OFFSET,
+  derive,
+  HEADER_BYTES,
+  MAC_BYTES,
+  MAGIC,
+  OVERHEAD,
+  PREFIX_BYTES,
+  SALSA_IV_BYTES,
+  SALSA_KEY_OFFSET,
+  SALT_BYTES,
+  SHA3_KEY_OFFSET,
+  TAG_BYTES,
+  VERSION,
+} from './format.js';
 
 type Bytes = Uint8Array<ArrayBuffer>;
 
@@ -17,22 +33,6 @@ export interface DoubleSecInput {
 }
 
 const typedArrayPrototype: object = Object.getPrototypeOf(Uint8Array.prototype);
-
-const MAGIC = 0x1c94d7de;
-const VERSION = 4;
-const HEADER_BYTES = 8;
-const SALT_BYTES = 16;
-const PREFIX_BYTES = HEADER_BYTES + SALT_BYTES;
-const MAC_BYTES = 64;
-const TAG_BYTES = 2 * MAC_BYTES;
-const BODY_OFFSET = PREFIX_BYTES + TAG_BYTES;
-const AES_IV_BYTES = 16;
-const SALSA_IV_BYTES = 24;
-const OVERHEAD = BODY_OFFSET + AES_IV_BYTES + SALSA_IV_BYTES;
-const SHA3_KEY_OFFSET = 48;
-const AES_KEY_OFFSET = 96;
-const SALSA_KEY_OFFSET = 128;
-const KEY_BYTES = 160;
 
 function aesCtr(key: Bytes, counter: Bytes, data: Bytes): Promise<Bytes> {
   return preferNative(
@@ -161,16 +161,6 @@ export async function decrypt({ data, passphrase }: DoubleSecInput): Promise<Byt
     }
   } finally {
     keys.fill(0);
-  }
-}
-
-/** Derive the v4 key material in wire-format order for the two MACs, AES, and XSalsa20. */
-async function derive(passphrase: Uint8Array, salt: Bytes): Promise<Bytes> {
-  const password = new Uint8Array(passphrase);
-  try {
-    return await scryptAsync(password, salt, { N: 32768, r: 8, p: 1, dkLen: KEY_BYTES });
-  } finally {
-    password.fill(0);
   }
 }
 

@@ -42,9 +42,10 @@ export default defineConfig(({ command, mode }) => {
   const demo = mode === 'standalone-demo';
   return {
     pack: {
-      entry: ['src/index.ts'],
+      entry: ['src/index.ts', 'src/file.ts'],
       format: 'esm',
       platform: 'neutral',
+      deps: { neverBundle: ['node:crypto'] },
       dts: true,
       fixedExtension: false,
     },
