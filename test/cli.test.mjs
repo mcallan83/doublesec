@@ -1,19 +1,24 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
 import {
-  copyFileSync,
   closeSync,
+  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  readSync,
+  readdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, test } from 'vite-plus/test';
 import { decrypt, encrypt } from '../src/index.ts';
@@ -28,13 +33,12 @@ beforeAll(() => {
   const bin = join(directory, 'bin');
   mkdirSync(bin);
   cli = join(bin, basename(manifest.bin.doublesec));
-  copyFileSync(new URL(manifest.bin.doublesec, root), cli);
   symlinkSync(
     fileURLToPath(new URL('node_modules', root)),
     join(directory, 'node_modules'),
     'junction',
   );
-  writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+  writeFileSync(join(directory, 'package.json'), JSON.stringify(manifest));
   execFileSync(
     process.execPath,
     [
@@ -42,6 +46,21 @@ beforeAll(() => {
       'pack',
       '--out-dir',
       join(directory, 'dist'),
+    ],
+    { cwd: root },
+  );
+  execFileSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL('node_modules/vite-plus/bin/vp', root)),
+      'pack',
+      'src/doublesec.mjs',
+      '--platform',
+      'node',
+      '--no-dts',
+      '--no-clean',
+      '--out-dir',
+      bin,
     ],
     { cwd: root },
   );
@@ -62,6 +81,78 @@ function run(args, input = '', stdin = 'pipe') {
   assert.ifError(result.error);
   return result;
 }
+
+test('packs the library entry and supporting files with working JavaScript and TypeScript exports', () => {
+  assert.deepEqual(readdirSync(join(directory, 'dist')).sort(), ['index.d.ts', 'index.js']);
+  for (const file of [cli, join(directory, 'dist', 'index.js')]) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /from\s+["']\.\//);
+  }
+  const entry = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      "import { encrypt } from 'doublesec'; console.log(typeof encrypt)",
+    ],
+    { cwd: directory, encoding: 'utf8' },
+  );
+  assert.equal(entry.trim(), 'function');
+
+  writeFileSync(
+    join(directory, 'consumer.ts'),
+    "import { encrypt } from 'doublesec';\nvoid encrypt({ data: new Uint8Array(), passphrase: new Uint8Array([1]) });\n",
+  );
+  execFileSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL('node_modules/typescript/bin/tsc', root)),
+      '--noEmit',
+      '--strict',
+      '--skipLibCheck',
+      '--module',
+      'NodeNext',
+      '--target',
+      'ES2022',
+      'consumer.ts',
+    ],
+    { cwd: directory, stdio: 'pipe' },
+  );
+});
+
+test('npm pack builds and includes the CLI from a clean source tree', () => {
+  const packageDir = join(directory, 'package-source');
+  mkdirSync(packageDir);
+  for (const file of ['package.json', 'tsconfig.json', 'vite.config.ts', 'README.md', 'LICENSE']) {
+    copyFileSync(new URL(file, root), join(packageDir, file));
+  }
+  for (const source of ['src', 'demo']) {
+    cpSync(new URL(source, root), join(packageDir, source), { recursive: true });
+  }
+  symlinkSync(
+    fileURLToPath(new URL('node_modules', root)),
+    join(packageDir, 'node_modules'),
+    'junction',
+  );
+
+  const output = execSync('npm pack --dry-run --json', {
+    cwd: packageDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 60_000,
+  });
+  const jsonStart = output.search(/(?:^|\n)[[{]\s*\n/);
+  assert.notEqual(jsonStart, -1, 'Expected JSON output from npm pack');
+  const result = JSON.parse(output.slice(jsonStart));
+  const packed = Array.isArray(result) ? result[0] : result[manifest.name];
+  const files = packed.files.map((file) => file.path);
+  for (const file of ['bin/doublesec.js', 'dist/index.js', 'dist/index.d.ts']) {
+    assert.ok(files.includes(file), `Expected ${file} in the npm package`);
+  }
+  assert.match(
+    readFileSync(join(packageDir, manifest.bin.doublesec), 'utf8'),
+    /^#!\/usr\/bin\/env node/,
+  );
+}, 60_000);
 
 test('round-trips a binary file with redirected and piped passphrases', () => {
   const original = Buffer.from([0, 128, 255, 10, 13]);
@@ -127,6 +218,85 @@ test('interoperates with the library across chunk boundaries and rejects late ta
   assert.equal(existsSync(join(directory, 'chunk-rejected')), false);
 });
 
+test.skipIf(process.platform === 'win32').each([
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+])(
+  'cleans up partially decrypted output on %s',
+  async (signal, expectedCode) => {
+    const work = join(directory, `interrupted-${signal}`);
+    mkdirSync(work);
+    const plaintext = join(work, 'plaintext');
+    const ciphertext = join(work, 'ciphertext');
+    const output = join(work, 'output');
+    writeFileSync(plaintext, '');
+    truncateSync(plaintext, 64 * 1024 * 1024);
+    const encrypted = run(['encrypt', plaintext, '-o', ciphertext], 'test passphrase');
+    assert.equal(encrypted.status, 0, encrypted.stderr);
+
+    const child = spawn(process.execPath, [cli, 'decrypt', ciphertext, '-o', output], {
+      cwd: work,
+      stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (data) => {
+      stderr += data;
+    });
+    const completed = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code, terminatingSignal) => resolve({ code, terminatingSignal }));
+    });
+    child.stdin.end('test passphrase');
+
+    try {
+      const deadline = Date.now() + 15_000;
+      let interrupted = false;
+      while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+        const staging = readdirSync(work).find((name) => name.startsWith('.doublesec-'));
+        const stagedFile = staging && join(work, staging, 'output');
+        if (stagedFile && existsSync(stagedFile)) {
+          let fd;
+          try {
+            fd = openSync(stagedFile, 'r');
+            const sample = Buffer.alloc(32);
+            if (
+              readSync(fd, sample, 0, sample.length, 0) === sample.length &&
+              sample.every((b) => b === 0)
+            ) {
+              assert.ok(child.kill(signal));
+              interrupted = true;
+              break;
+            }
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          } finally {
+            if (fd !== undefined) closeSync(fd);
+          }
+        }
+        await delay(1);
+      }
+
+      assert.ok(interrupted, 'Expected to interrupt after plaintext was staged');
+      const result = await completed;
+      assert.equal(result.code, expectedCode, stderr);
+      assert.equal(result.terminatingSignal, null);
+      assert.match(stderr, new RegExp(`Interrupted by ${signal}`));
+      assert.equal(existsSync(output), false);
+      assert.deepEqual(
+        readdirSync(work).filter((name) => name.startsWith('.doublesec-')),
+        [],
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+        await completed;
+      }
+    }
+  },
+  30_000,
+);
+
 test('refuses to replace an existing output or overwrite the input', () => {
   writeFileSync(join(directory, 'source'), 'plaintext');
   writeFileSync(join(directory, 'destination'), 'existing file');
@@ -135,10 +305,45 @@ test('refuses to replace an existing output or overwrite the input', () => {
     ['destination', 'existing file'],
     ['source', 'plaintext'],
   ]) {
-    const result = run(['encrypt', 'source', '-o', path], 'passphrase');
+    const result = run(['encrypt', 'source', '-o', path]);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Output already exists/);
     assert.equal(readFileSync(join(directory, path), 'utf8'), contents);
+  }
+});
+
+test.skipIf(process.platform === 'win32')(
+  'rejects a dangling output symlink before opening input',
+  () => {
+    const destination = join(directory, 'dangling-output');
+    symlinkSync('missing-target', destination);
+
+    const result = run(['decrypt', 'missing-input', '-o', destination]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Output already exists/);
+  },
+);
+
+test('checks the file size limit before reading the passphrase', () => {
+  const input = join(directory, 'size-limit-input');
+  const output = join(directory, 'size-limit-output');
+  const maxPlaintext = 256 * 1024 ** 3 - 64;
+  writeFileSync(input, '');
+
+  for (const [command, limit] of [
+    ['encrypt', maxPlaintext],
+    ['decrypt', maxPlaintext + 192],
+  ]) {
+    truncateSync(input, limit);
+    const atLimit = run([command, input, '-o', output]);
+    assert.equal(atLimit.status, 1);
+    assert.match(atLimit.stderr, /Passphrase must not be empty/);
+
+    truncateSync(input, limit + 1);
+    const aboveLimit = run([command, input, '-o', output]);
+    assert.equal(aboveLimit.status, 1);
+    assert.match(aboveLimit.stderr, /maximum supported size/);
+    assert.equal(existsSync(output), false);
   }
 });
 

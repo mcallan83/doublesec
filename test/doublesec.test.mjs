@@ -110,6 +110,8 @@ test('builds the standalone demo', async () => {
   const demo = files.find((file) => file.fileName === 'demo.html').source;
   assert.match(demo, /<script>[\s\S]+<\/script>/);
   assert.doesNotMatch(demo, /<script[^>]+(?:src|type)=/);
+  assert.doesNotMatch(demo, /\/\*!|Copyright \(c\)|MIT License/i);
+  assert.match(browserScript, /Copyright \(c\) 2022 Paul Miller/);
 });
 
 function browserBundle(crypto) {

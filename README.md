@@ -1,44 +1,14 @@
 # DoubleSec
 
-DoubleSec is a simple, double-paranoid encryption library. It derives keys with scrypt, encrypts in two layers (XSalsa20 followed by AES-CTR), and authenticates the header, salt, and encrypted body with two tags.
+DoubleSec is a simple, double-paranoid encryption library and commandline tool. It derives keys with scrypt, encrypts in two layers (XSalsa20 followed by AES-CTR), and authenticates the header, salt, and encrypted body with two tags.
 
-It is an independent TypeScript implementation of [Keybase TripleSec v4](https://keybase.io/triplesec), with an asynchronous API for browser and Node.js applications. The library uses native Web Crypto for AES-CTR and HMAC-SHA-512 when supported, and falls back to Noble implementations when those operations are unavailable or blocked. Scrypt, XSalsa20, and HMAC-SHA3-512 use Noble. It does not depend on TripleSec's original source code.
+The library is an independent TypeScript implementation of [Keybase TripleSec v4](https://keybase.io/triplesec), with an asynchronous API for browser and Node.js applications. The library uses native Web Crypto for AES-CTR and HMAC-SHA-512 when supported, and falls back to Noble implementations when those operations are unavailable or blocked. Scrypt, XSalsa20, and HMAC-SHA3-512 use Noble. It does not depend on TripleSec's original source code.
 
-In addition, the `doublesec` CLI provides a file-based interface for encrypting and decrypting files from a terminal.
+The `doublesec` commandline utility encrypts and decrypts files from a terminal using the same implementation.
 
 This library is named DoubleSec because the TripleSec v4 format uses only two encryption layers.
 
-## Build
-
-Use Node.js 22.18+ on the 22.x line, 24.11+ on the 24.x line, or 26+.
-
-```sh
-pnpm install
-pnpm check
-pnpm test
-pnpm test --coverage
-pnpm build
-pnpm dev
-```
-
-| Command                | Purpose                                                        |
-| ---------------------- | -------------------------------------------------------------- |
-| `pnpm check`           | Run formatting, linting, and TypeScript checks.                |
-| `pnpm test`            | Run the Vitest test suite.                                     |
-| `pnpm test --coverage` | Run tests with V8 coverage.                                    |
-| `pnpm build`           | Build the library, classic-script bundle, and standalone demo. |
-| `pnpm dev`             | Start the Vite development server.                             |
-| `pnpm lint`            | Run Oxlint only.                                               |
-| `pnpm fmt`             | Apply the Prettier-compatible Oxfmt formatter.                 |
-| `pnpm fmt --check`     | Check formatting without changing files.                       |
-
-Build, lint, formatting, and test settings live in `vite.config.ts`.
-
-- `dist/index.js` is the unminified ESM entry, with TypeScript declarations in `dist/index.d.ts`. It has named exports and imports individual Noble modules so application bundlers can tree-shake and minify the final build.
-- `dist/doublesec.js` is the standalone browser bundle. The build minifies it and ships it under this filename. Load it with `<script src="./dist/doublesec.js"></script>` to use `globalThis.DoubleSec` without a module loader.
-- `dist/demo.html` is a self-contained text demo. Open it directly from disk or serve it over HTTP. It makes no network requests.
-
-## Usage
+## Library Usage
 
 The package provides named ESM exports for Node.js and browser applications. Every `data` and `passphrase` argument must be a `Uint8Array`; strings are not accepted directly. Passphrases must contain at least one byte. The library does not assess passphrase strength.
 
@@ -122,9 +92,9 @@ const message = bytesToString(decryptedBytes);
 
 The conversion helpers are synchronous. `base64ToBytes` throws on malformed Base64, and `bytesToString` throws on invalid UTF-8.
 
-## Command Line Usage
+## CLI Usage
 
-The `doublesec` CLI provides a file-based interface for encrypting and decrypting documents from a terminal. It uses the same passphrase-based format and encryption library as the Node.js and browser APIs.
+The `doublesec` CLI provides a file-based interface for encrypting and decrypting files from a terminal. It uses the same passphrase-based format and encryption library as the Node.js and browser APIs.
 
 Run the CLI without a separate installation using `npx`:
 
@@ -133,7 +103,7 @@ npx doublesec encrypt report.pdf -o report.pdf.enc
 npx doublesec decrypt report.pdf.enc -o report-restored.pdf
 ```
 
-In a terminal, the commands prompt for a passphrase, which must be confirmed. To supply the passphrase from a file or another command, redirect or pipe it into stdin. For redirected or piped input, the CLI removes one trailing LF or CRLF, preserves all other bytes, and rejects an empty passphrase.
+In a terminal, the commands prompt for a passphrase. To supply the passphrase from a file or another command, redirect or pipe it into stdin. For redirected or piped input, the CLI removes one trailing LF or CRLF, preserves all other bytes, and rejects an empty passphrase.
 
 ```sh
 npx doublesec encrypt report.pdf -o report.pdf.enc < passphrase.txt
@@ -141,9 +111,42 @@ op read 'op://Private/Doublesec/password' | npx doublesec decrypt report.pdf.enc
 ```
 
 The input file is never changed, and the output path must be new. The CLI streams files in 1 MiB chunks and uses about 32 MiB for scrypt key
-derivation. Decryption uses a private temporary file in the output directory to stage the ciphertext, then decrypts it in place after both authentication tags pass. It publishes the output only after decryption completes.
+derivation. The maximum plaintext size is 256 GiB minus 64 bytes. The corresponding ciphertext limit includes an additional 192 bytes. Decryption uses a private temporary file in the output directory to stage the ciphertext, then decrypts it in place after both authentication tags pass. It publishes the output only after decryption completes.
+
+On Ctrl-C or SIGTERM during file processing, the CLI removes its temporary file before exiting. Forced termination can leave the temporary file behind.
 
 Run `npx doublesec --help` for command syntax.
+
+## Development
+
+Use Node.js 22.18+ on the 22.x line, 24.11+ on the 24.x line, or 26+.
+
+```sh
+pnpm install
+pnpm check
+pnpm test
+pnpm test --coverage
+pnpm build
+pnpm dev
+```
+
+| Command                | Purpose                                                        |
+| ---------------------- | -------------------------------------------------------------- |
+| `pnpm check`           | Run formatting, linting, and TypeScript checks.                |
+| `pnpm test`            | Run the Vitest test suite.                                     |
+| `pnpm test --coverage` | Run tests with V8 coverage.                                    |
+| `pnpm build`           | Build the library, classic-script bundle, and standalone demo. |
+| `pnpm dev`             | Start the Vite development server.                             |
+| `pnpm lint`            | Run Oxlint only.                                               |
+| `pnpm fmt`             | Apply the Prettier-compatible Oxfmt formatter.                 |
+| `pnpm fmt --check`     | Check formatting without changing files.                       |
+
+Build, lint, formatting, and test settings live in `vite.config.ts`.
+
+- `bin/doublesec.js` is the generated CLI.
+- `dist/index.js` is the unminified ESM entry, with TypeScript declarations in `dist/index.d.ts`. It has named exports and imports individual Noble modules so application bundlers can tree-shake and minify the final build.
+- `dist/doublesec.js` is the standalone browser bundle. Load it with `<script src="./dist/doublesec.js"></script>` to use `globalThis.DoubleSec` without a module loader.
+- `dist/demo.html` is a self-contained HTML demo. Open it directly from disk or serve it over HTTP. It makes no network requests.
 
 ## Browser and Security Notes
 

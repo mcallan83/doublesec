@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-import { link, mkdtemp, open, rm } from 'node:fs/promises';
+import { link, lstat, mkdtemp, open, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { parseArgs } from 'node:util';
-import { decryptFile, encryptFile } from '../dist/file.js';
+import { checkFileSize, decryptFile, encryptFile } from './file.ts';
 
 const usage = `Usage: doublesec <encrypt|decrypt> <input> -o <output>
 
@@ -66,24 +66,55 @@ async function readPassphrase(confirm) {
   }
 }
 
-async function writeOutput(path, processFile) {
-  // Publish only the complete file, without replacing any existing entry.
-  const directory = await mkdtemp(join(dirname(path), '.doublesec-'));
-  const temporaryPath = join(directory, 'output');
+async function checkOutputPath(path) {
   try {
+    // A dangling symlink also occupies the destination path.
+    await lstat(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  throw new Error(`Output already exists: ${path}`);
+}
+
+async function writeOutput(path, processFile) {
+  const controller = new AbortController();
+  const interrupt = (signal, code) => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error(`Interrupted by ${signal}`));
+      process.exitCode = code;
+    }
+  };
+  const onSigint = () => interrupt('SIGINT', 130);
+  const onSigterm = () => interrupt('SIGTERM', 143);
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
+  let directory;
+  try {
+    directory = await mkdtemp(join(dirname(path), '.doublesec-'));
+    controller.signal.throwIfAborted();
+    const temporaryPath = join(directory, 'output');
     const output = await open(temporaryPath, 'wx+', 0o600);
     try {
-      await processFile(output);
+      await processFile(output, controller.signal);
     } finally {
       await output.close();
     }
+    controller.signal.throwIfAborted();
+    // Publish only the complete file, without replacing any existing entry.
     await link(temporaryPath, path);
   } catch (error) {
     if (error.code === 'EEXIST') throw new Error(`Output already exists: ${path}`);
     throw error;
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    try {
+      if (directory) await rm(directory, { recursive: true, force: true });
+    } finally {
+      process.off('SIGINT', onSigint);
+      process.off('SIGTERM', onSigterm);
+    }
   }
+  controller.signal.throwIfAborted();
 }
 
 async function main() {
@@ -110,14 +141,18 @@ async function main() {
     throw new Error(usage);
   }
 
+  await checkOutputPath(values.output);
   const source = await open(input, 'r');
   try {
     const encrypting = command === 'encrypt';
+    await checkFileSize(source, encrypting);
     const passphrase = await readPassphrase(encrypting);
     try {
       if (!passphrase.length) throw new Error('Passphrase must not be empty');
       const operation = encrypting ? encryptFile : decryptFile;
-      await writeOutput(values.output, (output) => operation(source, output, passphrase));
+      await writeOutput(values.output, (output, signal) =>
+        operation(source, output, passphrase, signal),
+      );
     } finally {
       passphrase.fill(0);
     }
@@ -128,5 +163,5 @@ async function main() {
 
 main().catch((error) => {
   process.stderr.write(`doublesec: ${error.message}\n`);
-  process.exitCode = 1;
+  if (!process.exitCode) process.exitCode = 1;
 });

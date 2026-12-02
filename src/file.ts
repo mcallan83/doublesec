@@ -24,6 +24,19 @@ import {
 
 const SALSA_BLOCK_BYTES = 64;
 const CHUNK_BYTES = 1024 * 1024;
+// Noble reserves the last 32-bit XSalsa20 counter value.
+const MAX_PAYLOAD_BYTES = (2 ** 32 - 1) * SALSA_BLOCK_BYTES;
+
+function checkPayloadSize(bytes: number) {
+  if (bytes > MAX_PAYLOAD_BYTES) {
+    throw new Error('File payload exceeds the maximum supported size of 256 GiB minus 64 bytes');
+  }
+}
+
+export async function checkFileSize(input: FileHandle, encrypting: boolean) {
+  const stat = await input.stat();
+  if (stat.isFile()) checkPayloadSize(stat.size - (encrypting ? 0 : OVERHEAD));
+}
 
 async function readAt(file: FileHandle, buffer: Buffer, position: number) {
   let length = 0;
@@ -54,12 +67,15 @@ async function writeAt(file: FileHandle, buffer: Uint8Array, position: number) {
   }
 }
 
-async function* chunks(file: FileHandle, start: number) {
+async function* chunks(file: FileHandle, start: number, signal?: AbortSignal) {
   // Every chunk except the last ends on an XSalsa20 block boundary.
   const buffer = Buffer.alloc(CHUNK_BYTES);
   try {
     for (let position = start; ; position += CHUNK_BYTES) {
+      signal?.throwIfAborted();
       const chunk = await readAt(file, buffer, position);
+      signal?.throwIfAborted();
+      checkPayloadSize(position - start + chunk.length);
       if (chunk.length) yield chunk;
       if (chunk.length < CHUNK_BYTES) break;
     }
@@ -82,7 +98,13 @@ function authenticate(keys: Uint8Array, prefix: Uint8Array) {
   };
 }
 
-export async function encryptFile(input: FileHandle, output: FileHandle, passphrase: Uint8Array) {
+export async function encryptFile(
+  input: FileHandle,
+  output: FileHandle,
+  passphrase: Uint8Array,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const header = Buffer.alloc(OVERHEAD);
   header.writeUInt32BE(MAGIC, 0);
   header.writeUInt32BE(VERSION, 4);
@@ -94,6 +116,7 @@ export async function encryptFile(input: FileHandle, output: FileHandle, passphr
   const prefix = header.subarray(0, PREFIX_BYTES);
   const keys = await derive(passphrase, prefix.subarray(HEADER_BYTES));
   try {
+    signal?.throwIfAborted();
     const aes = createCipheriv(
       'aes-256-ctr',
       keys.subarray(AES_KEY_OFFSET, SALSA_KEY_OFFSET),
@@ -106,7 +129,7 @@ export async function encryptFile(input: FileHandle, output: FileHandle, passphr
     await writeAt(output, header, 0);
 
     let offset = 0;
-    for await (const chunk of chunks(input, 0)) {
+    for await (const chunk of chunks(input, 0, signal)) {
       xsalsa20(salsaKey, salsaIV, chunk, chunk, offset / SALSA_BLOCK_BYTES);
       const ciphertext = aes.update(chunk);
       mac.update(ciphertext);
@@ -120,8 +143,15 @@ export async function encryptFile(input: FileHandle, output: FileHandle, passphr
   }
 }
 
-export async function decryptFile(input: FileHandle, output: FileHandle, passphrase: Uint8Array) {
+export async function decryptFile(
+  input: FileHandle,
+  output: FileHandle,
+  passphrase: Uint8Array,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const header = await readAt(input, Buffer.alloc(OVERHEAD), 0);
+  signal?.throwIfAborted();
   if (header.length < HEADER_BYTES || header.readUInt32BE(0) !== MAGIC) {
     throw new Error('Invalid TripleSec header');
   }
@@ -132,13 +162,14 @@ export async function decryptFile(input: FileHandle, output: FileHandle, passphr
   const prefix = header.subarray(0, PREFIX_BYTES);
   const keys = await derive(passphrase, prefix.subarray(HEADER_BYTES));
   try {
+    signal?.throwIfAborted();
     const mac = authenticate(keys, prefix);
     mac.update(header.subarray(BODY_OFFSET));
 
     // Stage the exact bytes being authenticated in the private output file. This
     // also prevents changes to the source file between authentication and decryption.
     let offset = 0;
-    for await (const chunk of chunks(input, OVERHEAD)) {
+    for await (const chunk of chunks(input, OVERHEAD, signal)) {
       mac.update(chunk);
       await writeAt(output, chunk, offset);
       offset += chunk.length;
@@ -156,7 +187,7 @@ export async function decryptFile(input: FileHandle, output: FileHandle, passphr
     const salsaIV = aes.update(header.subarray(ivEnd));
     const salsaKey = keys.subarray(SALSA_KEY_OFFSET);
     offset = 0;
-    for await (const chunk of chunks(output, 0)) {
+    for await (const chunk of chunks(output, 0, signal)) {
       const plaintext = aes.update(chunk);
       try {
         xsalsa20(salsaKey, salsaIV, plaintext, plaintext, offset / SALSA_BLOCK_BYTES);
