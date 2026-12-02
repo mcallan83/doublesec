@@ -1,3 +1,4 @@
+import './style.css';
 import { bytesToString, decrypt, encrypt, stringToBytes } from '../src/index.js';
 
 const form = document.querySelector<HTMLFormElement>('form')!;
